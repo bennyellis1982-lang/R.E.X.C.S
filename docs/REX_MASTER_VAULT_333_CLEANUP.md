@@ -87,9 +87,15 @@ python3 tools/rex_master_vault_333.py . --vault-root /tmp/REX_MASTER_VAULT_333 -
 
 ## Hardened Brain-State Hydration and Breathing
 
-The utility now self-hydrates each build by writing `rex_master_vault_brain_state.json` into `00_FRONT_DOOR_START_HERE/`. This state file records the vault schema version, watched intake roots, current breath status, file counts, immutability-risk counts, vault folders, and active immutability guards.
+The utility writes `rex_master_vault_brain_state.json` into
+`00_FRONT_DOOR_START_HERE/`. This state file records the schema version, invocation
+mode, intake roots, file counts, review-flag counts and vault folder names. It is
+a one-shot snapshot, with `continuous_monitoring: false`.
 
-Each non-dry run also breathes into `actions.jsonl` with `breath_started` and `breath_completed` events. Every action-log entry includes a previous hash and an entry hash, creating a hash-chained audit trail for copied files, zip creation, and heartbeat-style run status.
+Non-dry runs append `file_copied` and, when requested, `zip_created` events to
+`actions.jsonl`. These entries are plain JSONL; no hash-chain or running watcher
+is established by this utility. Dry runs write inventory reports and the
+snapshot without copying source files or creating a ZIP archive.
 
 Use hydration mode to create the folder tree and brain-state contract before scanning any user files:
 

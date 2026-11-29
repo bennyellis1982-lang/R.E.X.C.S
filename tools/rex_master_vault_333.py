@@ -13,7 +13,7 @@ import hashlib
 import json
 import shutil
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -25,6 +25,12 @@ LOG_EXTENSIONS = {".log", ".jsonl", ".txt", ".md"}
 SOURCE_EXTENSIONS = {".py", ".sh", ".ts", ".tsx", ".sql", ".rs", ".go", ".java", ".rb"}
 JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 GENERATED_PARTS = {"node_modules", "dist", "build", ".vite", "__pycache__", ".pytest_cache"}
+AUTOMATION_PARTS = {
+    ".github", "workflows", "launchagents", "launchdaemons", "automator",
+    "cron", "crontab", "n8n", "zapier", "make", "ifttt", "scripts",
+}
+SECRET_HINTS = {"token", "secret", "apikey", "api_key", "password", "credential", "private_key"}
+BRAIN_STATE_VERSION = "0.2.0"
 
 VAULT_FOLDERS = [
     "00_FRONT_DOOR_START_HERE",
@@ -52,6 +58,8 @@ class InventoryItem:
     sha256: str
     ghost_tag: str
     reason: str
+    immutability_risk: str
+    risk_flags: list[str]
 
 
 def utc_now() -> str:
@@ -179,11 +187,7 @@ def unique_destination(build_root: Path, bucket: str, root: Path, path: Path) ->
 def write_csv(path: Path, rows: list[InventoryItem]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as csvfile:
-        writer = csv.DictWriter(csvfile, fieldnames=list(asdict(rows[0]).keys()) if rows else [
-            "source_path", "relative_path", "destination_path", "bucket", "size_bytes",
-            "modified_utc", "sha256", "ghost_tag", "reason", "immutability_risk", "risk_flags",
-            "modified_utc", "sha256", "ghost_tag", "reason",
-        ])
+        writer = csv.DictWriter(csvfile, fieldnames=[field.name for field in fields(InventoryItem)])
         writer.writeheader()
         for row in rows:
             writer.writerow(asdict(row))
@@ -192,6 +196,27 @@ def write_csv(path: Path, rows: list[InventoryItem]) -> None:
 def write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def write_brain_state(build_root: Path, roots: list[Path], mode: str, rows: list[InventoryItem]) -> Path:
+    """Write this invocation's snapshot; this does not start a watcher."""
+    risk_counts: dict[str, int] = {}
+    for row in rows:
+        risk_counts[row.immutability_risk] = risk_counts.get(row.immutability_risk, 0) + 1
+    path = build_root / "00_FRONT_DOOR_START_HERE" / "rex_master_vault_brain_state.json"
+    write_json(path, {
+        "brain_id": "rex-master-vault-333",
+        "schema_version": BRAIN_STATE_VERSION,
+        "mode": mode,
+        "generated_at_utc": utc_now(),
+        "status": "snapshot_complete",
+        "continuous_monitoring": False,
+        "file_count": len(rows),
+        "immutability_risk_counts": risk_counts,
+        "intake_roots": [str(root.expanduser()) for root in roots],
+        "vault_folders": VAULT_FOLDERS,
+    })
+    return path
 
 
 def append_action_log(path: Path, event: str, payload: dict[str, object]) -> None:
@@ -253,7 +278,6 @@ def main() -> int:
         classified_bucket = classify_bucket(path)
         bucket = "10_GHOST_REX_DELETE_REVIEW" if tag != "KEEP" else classified_bucket
         risk, risk_flags = assess_immutability_risk(path, classified_bucket, tag)
-        bucket = "10_GHOST_REX_DELETE_REVIEW" if tag != "KEEP" else classify_bucket(path)
         destination = unique_destination(build_root, bucket, root, path)
         try:
             relative = str(path.relative_to(root))
@@ -321,7 +345,8 @@ def main() -> int:
     if args.dry_run:
         build_root.mkdir(parents=True, exist_ok=True)
         (build_root / "00_FRONT_DOOR_START_HERE").mkdir(parents=True, exist_ok=True)
-    brain_state_path = write_brain_state(build_root, roots, "hydrate_only" if args.hydrate_only else "scan", rows)
+    mode = "dry_run" if args.dry_run else "hydrate_only" if args.hydrate_only else "scan"
+    brain_state_path = write_brain_state(build_root, roots, mode, rows)
     write_json(manifest_json, manifest_payload)
     write_json(duplicates_json, {"generated_at_utc": utc_now(), "duplicate_groups": duplicate_groups})
     write_csv(manifest_csv, rows)
@@ -334,7 +359,7 @@ def main() -> int:
     print("REX Master Vault 333 staging summary")
     print(f"- Build root: {build_root}")
     print(f"- Files inventoried: {len(rows)}")
-    print(f"- Manifest JSON: {manifest_json}<<<<<<< codex/create-self-updati")
+    print(f"- Manifest JSON: {manifest_json}")
     print(f"- Manifest CSV: {manifest_csv}")
     print(f"- Brain state: {brain_state_path}")
     print(f"- Duplicate groups: {len(duplicate_groups)}")
