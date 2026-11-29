@@ -32,6 +32,13 @@ SHA-256, baseline status, anomaly flags, content-match status, and read errors.
 The scanner also writes CSV and summary JSON files. Baseline updates are explicit
 and atomically written; source files are never modified.
 
+Report paths must be new and distinct from each other and from the baseline;
+existing outputs are rejected before writing. Choose a new `--output` filename
+for each run. `missing_since_baseline` only lists in-scope paths confirmed absent.
+Filtered, oversized, unreadable and otherwise unassessed baseline entries appear
+in `unassessed_baseline` and keep their prior hashes during `--update-baseline`.
+Those retained hashes are historical values, not fresh integrity checks.
+
 ## BREX Terminal Scaffold
 `brex_terminal.py` provides a forensic-first activation scaffold with immutable logging, role-based permissions, and consensus-gated governance controls.
 
@@ -78,7 +85,9 @@ Notes:
 `docs/REX_MASTER_BRAIN.md` defines the owner-engine blueprint for the self-updating master brain layer: living file indexes, placement alerts, connector governance without plaintext secrets, vault locking, SHA-256 chain-of-custody records, security reporting, court-ready exports, fax/audio/podcast output, and cloud/local continuity for older Windows and macOS machines.
 
 ## REX Master Vault 333 Inventory Utility
-`tools/rex_master_vault_333.py` creates a safe review vault for REX-related files. It inventories matching files, copies them into the Master Vault 333 folder template, tags empty/generated ghost candidates, writes SHA-256 manifests, creates deletion-review receipts, and can optionally package the staged vault into a zip archive. The tool never deletes source files. It also writes a self-hydrating brain-state file, hash-chains action-log entries, emits breath events, and flags intake/automation paths that may threaten immutability.
+`tools/rex_master_vault_333.py` also records intake/automation review flags and a
+brain-state snapshot for the current invocation. The snapshot does not start a
+watcher or establish continuous monitoring; action-log entries are plain JSONL.
 `tools/rex_master_vault_333.py` creates a safe review vault for REX-related files. It inventories matching files, copies them into the Master Vault 333 folder template, tags empty/generated ghost candidates, writes SHA-256 manifests, creates deletion-review receipts, and can optionally package the staged vault into a zip archive. The tool never deletes source files.
 
 Example local scan:
