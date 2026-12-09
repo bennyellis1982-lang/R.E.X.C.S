@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>BREX Terminal</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --navy: #172944;
+      --cream: #fbf7ed;
+      --line: #b2ad9d;
+      --muted: #545a61;
+      --accent: #f0ca80;
+      font: 100%/1.5 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+      background: var(--cream);
+      color: var(--navy);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100%, 48rem); margin-inline: auto; padding: clamp(.9rem, 4vw, 2.25rem); }
+    h1 { margin: 0 0 1rem; font-size: clamp(1.7rem, 5vw, 2.5rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.1; }
+    fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+    legend, .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+    .modes { display: flex; gap: .3rem; padding: .3rem; border: 1px solid var(--line); border-radius: .65rem; }
+    .mode { flex: 1; position: relative; min-width: 0; text-align: center; }
+    .mode span { display: grid; place-items: center; min-height: 2.7rem; padding: .3rem; border-radius: .4rem; font-size: .92rem; font-weight: 650; cursor: pointer; }
+    .mode input:checked + span { background: var(--navy); color: var(--cream); }
+    .mode input:focus-visible + span, :is(button, textarea, input[type=file], pre):focus-visible { outline: 3px solid #88601d; outline-offset: 2px; }
+    section { margin-top: 1.2rem; }
+    .field-label, h2 { margin: 0 0 .25rem; display: block; font-size: 1.06rem; font-weight: 700; }
+    .hint, .status { font-size: .91rem; color: var(--muted); margin: .35rem 0 .65rem; }
+    textarea, pre { width: 100%; font: 1rem/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; tab-size: 4; }
+    textarea { min-height: 5.1rem; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .45rem; background: #fffdf8; color: var(--navy); resize: vertical; }
+    input[type=file] { max-width: 100%; margin: .4rem 0; }
+    input[type=file]::file-selector-button { padding: .55rem; cursor: pointer; }
+    button { min-height: 2.75rem; padding: .5rem 1rem; font: inherit; font-weight: 650; border: 1px solid var(--navy); border-radius: .45rem; background: transparent; color: var(--navy); cursor: pointer; }
+    button:hover:enabled { box-shadow: inset 0 0 0 1px currentColor; }
+    button:disabled { opacity: .48; cursor: default; }
+    #run { margin-top: .55rem; }
+    #send { background: var(--navy); color: var(--cream); }
+    #result { min-height: 4.2rem; max-height: 21rem; overflow: auto; margin: .45rem 0 .7rem; padding: .8rem 1rem; border-left: .28rem solid var(--accent); border-radius: .3rem; background: var(--navy); color: var(--cream); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #result:empty { display: none; }
+    .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .status { margin-bottom: 0; }
+    .status[data-error="true"] { color: #8d2c22; }
+    [hidden] { display: none !important; }
+    @media (max-width: 24rem) { .mode span { font-size: .82rem; } button { padding-inline: .7rem; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>BREX Terminal</h1>
+    <fieldset>
+      <legend>Choose a tool</legend>
+      <div class="modes">
+        <label class="mode"><input class="sr-only" name="mode" type="radio" value="maths" checked><span>Maths</span></label>
+        <label class="mode"><input class="sr-only" name="mode" type="radio" value="terminal"><span>Terminal text</span></label>
+        <label class="mode"><input class="sr-only" name="mode" type="radio" value="file"><span>File fingerprint</span></label>
+      </div>
+    </fieldset>
+    <section>
+      <div id="maths-panel">
+        <label class="field-label" for="maths">Calculation</label>
+        <p class="hint" id="maths-help">Use + or − and up to six decimal places. Paste one calculation per line.</p>
+        <textarea id="maths" rows="2" spellcheck="false" aria-describedby="maths-help" placeholder="12.500001 - 2.500000"></textarea>
+      </div>
+      <div id="terminal-panel" hidden>
+        <label class="field-label" for="terminal">Paste terminal output</label>
+        <p class="hint" id="terminal-help">Preview the text you want to share.</p>
+        <textarea id="terminal" rows="4" spellcheck="false" aria-describedby="terminal-help"></textarea>
+      </div>
+      <div id="file-panel" hidden>
+        <label class="field-label" for="file">Choose a file</label>
+        <p class="hint" id="file-help">Your browser reads files up to 64 MiB locally. The result contains the name, size and SHA-256 fingerprint. For a larger file, paste your terminal’s SHA-256 output in Terminal text.</p>
+        <input id="file" type="file" aria-describedby="file-help">
+      </div>
+      <button type="button" id="run">Calculate</button>
+    </section>
+    <section id="result-panel" hidden aria-labelledby="result-title">
+      <h2 id="result-title">Result</h2>
+      <pre id="result" tabindex="0" aria-label="Result text"></pre>
+      <div class="actions">
+        <button type="button" id="send" hidden>Send to this chat</button>
+        <button type="button" id="copy">Copy result</button>
+      </div>
+    </section>
+    <p id="feedback" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+  </main>
+  <script>
+    "use strict";
+
+    const byId = id => document.getElementById(id);
+    const scale = 1_000_000n;
+    const modes = { maths: "Calculate", terminal: "Preview text", file: "Get fingerprint" };
+    const embedded = window.parent !== window;
+    const protocol = "2026-01-26";
+    let mode = "maths";
+    let revision = 0;
+    let result = "";
+    let sent = false;
+    let sending = false;
+    let working = false;
+    let bridge = "standalone";
+    let hostOrigin;
+    const pending = new Map();
+    let serial = 0;
+
+    function status(message, error = false) {
+      byId("feedback").textContent = message;
+      byId("feedback").dataset.error = String(error);
+    }
+
+    function refresh() {
+      byId("run").disabled = working;
+      byId("run").textContent = working ? "Reading file…" : modes[mode];
+      byId("result-panel").hidden = !result;
+      byId("result").textContent = result;
+      byId("send").hidden = !["mcp", "legacy"].includes(bridge);
+      byId("send").disabled = !result || sending || sent;
+      byId("send").textContent = sending ? "Sending…" : sent ? "Sent" : "Send to this chat";
+    }
+
+    function invalidate() {
+      revision++;
+      working = false;
+      result = "";
+      sent = false;
+      status("");
+      refresh();
+    }
+
+    document.querySelectorAll('input[name="mode"]').forEach(radio => {
+      radio.addEventListener("change", () => {
+        mode = radio.value;
+        for (const key of Object.keys(modes)) byId(key + "-panel").hidden = key !== mode;
+        invalidate();
+      });
+    });
+    byId("maths").addEventListener("input", invalidate);
+    byId("terminal").addEventListener("input", invalidate);
+    byId("file").addEventListener("change", invalidate);
+
+    function microUnits(digits) {
+      const [whole, fraction = ""] = digits.split(".");
+      return BigInt(whole || "0") * scale + BigInt(fraction.padEnd(6, "0"));
+    }
+
+    function formatUnits(total) {
+      const sign = total < 0n ? "-" : "";
+      const amount = total < 0n ? -total : total;
+      return sign + String(amount / scale) + "." + String(amount % scale).padStart(6, "0");
+    }
+
+    function computeLine(expression) {
+      const line = expression.replace(/−/g, "-");
+      const amount = /\s*([+-]?)\s*(\d+(?:\.\d{1,6})?|\.\d{1,6})\s*/y;
+      let index = 0;
+      let total = 0n;
+      let operator = "+";
+      while (true) {
+        amount.lastIndex = index;
+        const match = amount.exec(line);
+        if (!match) throw new Error("Use numbers with up to six decimals, joined by + or −.");
+        const number = microUnits(match[2]);
+        const signed = match[1] === "-" ? -number : number;
+        total += operator === "+" ? signed : -signed;
+        index = amount.lastIndex;
+        if (index === line.length) return formatUnits(total);
+        operator = line[index++];
+        if (operator !== "+" && operator !== "-") {
+          throw new Error("Use numbers with up to six decimals, joined by + or −.");
+        }
+      }
+    }
+
+    function calculate(input) {
+      const answers = [];
+      for (const [index, raw] of input.split(/\r\n|[\r\n]/).entries()) {
+        const line = raw.trim();
+        if (!line) continue;
+        try {
+          answers.push(line + " = " + computeLine(line));
+        } catch (error) {
+          throw new Error("Line " + (index + 1) + " — " + error.message);
+        }
+      }
+      if (!answers.length) throw new Error("Enter a calculation first.");
+      return answers.join("\n");
+    }
+
+    async function fingerprint(file) {
+      if (!file) throw new Error("Choose a file first.");
+      if (file.size > 64 * 1024 * 1024) {
+        throw new Error("This file exceeds 64 MiB. Paste its SHA-256 output in Terminal text.");
+      }
+      if (!globalThis.crypto?.subtle) throw new Error("File fingerprints need a secure browser page. Open the HTTPS version.");
+      const buffer = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest("SHA-256", buffer);
+      const hex = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+      return [file.name, file.size + " bytes", "SHA-256 " + hex].join("\n");
+    }
+
+    byId("run").addEventListener("click", async () => {
+      invalidate();
+      const current = revision;
+      try {
+        let output;
+        if (mode === "file") {
+          working = true;
+          refresh();
+          output = await fingerprint(byId("file").files[0]);
+        } else if (mode === "maths") {
+          output = calculate(byId("maths").value);
+        } else {
+          output = byId("terminal").value;
+          if (!output.trim()) throw new Error("Paste terminal output first.");
+        }
+        if (revision !== current) return;
+        result = output;
+        status(bridge === "standalone" ? "Result ready. Copy it into your chat." : "Result ready.");
+      } catch (error) {
+        if (revision === current) status(error.message || "The browser could not read this input.", true);
+      } finally {
+        if (revision === current) {
+          working = false;
+          refresh();
+        }
+      }
+    });
+
+    byId("copy").addEventListener("click", async () => {
+      const current = revision;
+      try {
+        await navigator.clipboard.writeText(result);
+        if (revision === current) status("Result copied.");
+      } catch {
+        if (revision !== current) return;
+        const range = document.createRange();
+        range.selectNodeContents(byId("result"));
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        status("Result selected. Use your browser’s Copy command.");
+      }
+    });
+
+    function post(message, target = hostOrigin) {
+      window.parent.postMessage({jsonrpc: "2.0", ...message}, target && target !== "null" ? target : "*");
+    }
+
+    function request(method, params, timeout) {
+      const id = ++serial;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error("The host did not confirm the request."));
+        }, timeout);
+        pending.set(id, {resolve, reject, timer, method});
+        try {
+          post({id, method, params});
+        } catch (error) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(error);
+        }
+      });
+    }
+
+    window.addEventListener("message", event => {
+      if (!embedded || event.source !== window.parent || (hostOrigin !== undefined && event.origin !== hostOrigin)) return;
+      const message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === "ui/resource-teardown" && hostOrigin !== undefined && message.id !== undefined) {
+        post({id: message.id, result: {}});
+        return;
+      }
+      const call = pending.get(message.id);
+      if (!call || message.method || (!message.error && !("result" in message))) return;
+      pending.delete(message.id);
+      clearTimeout(call.timer);
+      if (message.error || !message.result || typeof message.result !== "object") {
+        call.reject(new Error(message.error?.message || "The host returned an invalid reply."));
+        return;
+      }
+      if (call.method === "ui/initialize") hostOrigin = event.origin;
+      call.resolve(message.result);
+    });
+
+    async function connect() {
+      if (!embedded) return;
+      bridge = "connecting";
+      try {
+        const host = await request("ui/initialize", {
+          protocolVersion: protocol,
+          appInfo: {name: "brex-terminal", version: "1.0.0"},
+          appCapabilities: {}
+        }, 4000);
+        if (host.protocolVersion !== protocol) throw new Error("Unsupported host protocol.");
+        post({method: "ui/notifications/initialized", params: {}});
+        bridge = host.hostCapabilities?.message?.text ? "mcp" : "standalone";
+        if (window.ResizeObserver) {
+          let lastHeight = 0;
+          new ResizeObserver(() => {
+            const height = Math.ceil(document.body.getBoundingClientRect().height);
+            if (height !== lastHeight) {
+              lastHeight = height;
+              post({method: "ui/notifications/size-changed", params: {height}});
+            }
+          }).observe(document.body);
+        }
+      } catch {
+        bridge = typeof window.openai?.sendFollowUpMessage === "function" ? "legacy" : "standalone";
+      }
+      refresh();
+      if (bridge === "standalone" && result) status("Copy the result into your chat. This view has no chat connection.");
+    }
+
+    byId("send").addEventListener("click", async () => {
+      if (!result || sending || sent) return;
+      const current = revision;
+      const payload = result;
+      sending = true;
+      refresh();
+      try {
+        if (bridge === "mcp") {
+          const ack = await request("ui/message", {role: "user", content: [{type: "text", text: payload}]}, 15000);
+          if (ack.isError) throw new Error("The host declined the message.");
+        } else if (bridge === "legacy") {
+          let timer;
+          try {
+            await Promise.race([
+              window.openai.sendFollowUpMessage({prompt: payload}),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error("The host did not confirm the request.")), 15000);
+              })
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        } else {
+          throw new Error("No chat connection.");
+        }
+        if (revision === current) {
+          sent = true;
+          status("Your chat accepted the result.");
+        }
+      } catch (error) {
+        if (revision === current) status("Delivery unconfirmed. Check your chat before retrying. " + error.message, true);
+      } finally {
+        sending = false;
+        refresh();
+      }
+    });
+
+    connect();
+  </script>
+</body>
+</html>
