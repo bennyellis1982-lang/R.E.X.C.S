@@ -56,7 +56,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def atomic_json(path: Path, payload: object) -> None:
+def atomic_json(path: Path, payload: object, *, overwrite: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
@@ -68,7 +68,12 @@ def atomic_json(path: Path, payload: object) -> None:
             file_obj.write("\n")
             file_obj.flush()
             os.fsync(file_obj.fileno())
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        else:
+            # Linking is atomic and refuses an existing destination, including
+            # a source file or alias created after the preflight check.
+            os.link(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -189,72 +194,110 @@ def run(argv: list[str] | None = None) -> int:
     if args.update_baseline and baseline_path is None:
         baseline_path = output_dir / "baseline_hashes.json"
 
+    report_paths = (jsonl_path, csv_path, summary_path)
+    if len(set(report_paths)) != len(report_paths) or baseline_path in report_paths:
+        raise SystemExit("Output reports and baseline must use distinct paths.")
+    for report_path in report_paths:
+        if report_path.exists() or report_path.is_symlink():
+            raise SystemExit(f"Refusing to overwrite existing output: {report_path}")
+    if args.update_baseline and target.is_file() and baseline_path is not None:
+        if baseline_path == target or (baseline_path.exists() and baseline_path.samefile(target)):
+            raise SystemExit("Refusing to replace the source target with a baseline.")
+
     baseline = load_baseline(baseline_path, target)
     current_hashes: dict[str, str] = {}
+    unassessed_baseline: set[str] = set()
     records: list[dict[str, Any]] = []
     skipped_large = 0
     max_bytes = int(args.max_size_mb * 1024 * 1024)
     excluded_paths = {jsonl_path, csv_path, summary_path}
     if baseline_path is not None:
         excluded_paths.add(baseline_path)
+    nested_output = output_dir != target and output_dir.is_relative_to(target)
 
     for path in iter_files(target, args.include_symlinks):
         resolved_path = path.resolve()
-        output_tree = False
-        if output_dir != target:
-            try:
-                resolved_path.relative_to(output_dir)
-                output_tree = True
-            except ValueError:
-                pass
-        if output_tree or resolved_path in excluded_paths:
-            continue
         relative = path.name if target.is_file() else path.relative_to(target).as_posix()
+        output_tree = nested_output and resolved_path.is_relative_to(output_dir)
+        if output_tree or resolved_path in excluded_paths:
+            if relative in baseline:
+                unassessed_baseline.add(relative)
+            continue
         if path_pattern and not path_pattern.search(relative):
+            if relative in baseline:
+                unassessed_baseline.add(relative)
             continue
         try:
             if path.stat().st_size > max_bytes:
                 skipped_large += 1
+                if relative in baseline:
+                    unassessed_baseline.add(relative)
                 continue
         except OSError:
             pass
         record = scan_file(path, target, baseline, args.content, args.content_regex)
         records.append(record)
-        if record["sha256"]:
+        if record["sha256"] and record["status"] not in {"read_error", "changed_during_scan"}:
             current_hashes[relative] = str(record["sha256"])
+        elif relative in baseline:
+            unassessed_baseline.add(relative)
 
     skipped_symlinks = 0
     if target.is_dir() and not args.include_symlinks:
         skipped_symlinks = sum(1 for path in target.rglob("*") if path.is_symlink())
-    missing = sorted(set(baseline) - set(current_hashes))
+    missing: list[str] = []
+    for relative in sorted(set(baseline) - set(current_hashes) - unassessed_baseline):
+        candidate = target if target.is_file() and relative == target.name else target / relative
+        if candidate in excluded_paths or (nested_output and candidate.is_relative_to(output_dir)):
+            unassessed_baseline.add(relative)
+            continue
+        if path_pattern and not path_pattern.search(relative):
+            unassessed_baseline.add(relative)
+            continue
+        if not args.include_symlinks and any(parent.is_symlink() for parent in candidate.parents):
+            unassessed_baseline.add(relative)
+            continue
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            missing.append(relative)
+        except OSError:
+            unassessed_baseline.add(relative)
+        else:
+            # Not visited/hashed is not proof of absence (for example a
+            # skipped symlink, excluded output tree or inaccessible subtree).
+            unassessed_baseline.add(relative)
     counts: dict[str, int] = {}
     for record in records:
         counts[record["status"]] = counts.get(record["status"], 0) + 1
 
     jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    with jsonl_path.open("w", encoding="utf-8") as file_obj:
+    with jsonl_path.open("x", encoding="utf-8") as file_obj:
         for record in records:
             file_obj.write(json.dumps(record, sort_keys=True) + "\n")
-    with csv_path.open("w", newline="", encoding="utf-8") as file_obj:
+    with csv_path.open("x", newline="", encoding="utf-8") as file_obj:
         writer = csv.DictWriter(file_obj, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(records)
 
     if args.update_baseline and baseline_path is not None:
-        save_baseline(baseline_path, target, current_hashes)
+        updated_hashes = {key: value for key, value in baseline.items() if key not in missing}
+        updated_hashes.update(current_hashes)
+        save_baseline(baseline_path, target, updated_hashes)
 
     summary = {
         "schema": "rex-recon-summary/1", "target": str(target),
         "completed_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "records": len(records), "status_counts": counts,
         "missing_since_baseline": missing, "skipped_large": skipped_large,
+        "unassessed_baseline": sorted(unassessed_baseline),
         "skipped_symlinks": skipped_symlinks,
         "baseline": str(baseline_path) if baseline_path else None,
         "baseline_updated": bool(args.update_baseline), "jsonl_log": str(jsonl_path),
         "csv_log": str(csv_path), "summary_log": str(summary_path),
     }
-    atomic_json(summary_path, summary)
+    atomic_json(summary_path, summary, overwrite=False)
     print(json.dumps(summary, indent=2))
     drift = counts.get("modified_since_baseline", 0) or missing
     return 2 if args.fail_on_drift and drift else 0
